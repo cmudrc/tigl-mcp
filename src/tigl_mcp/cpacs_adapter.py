@@ -1,8 +1,9 @@
 """Shared-CPACS adapter for the TiGL MCP.
 
 Reads geometry data from the CPACS XML using the real TiGL MCP parsing
-tools, optionally exports STEP geometry (via Docker TiGL when native
-libraries aren't available), and writes analysis results back into
+tools, exports STEP geometry with real TiGL (the native tigl3 bindings when
+they are installed, else the TiGL Docker image), and writes analysis results
+back into
 ``//vehicles/aircraft/model/analysisResults/tigl``.
 """
 
@@ -14,6 +15,7 @@ import logging
 import os
 import re
 import subprocess
+import sys
 import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
@@ -165,15 +167,128 @@ def _run_tigl_script_in_docker(
         return outputs
 
 
-def _run_tigl_export_in_docker(
+_NATIVE_TIGL: bool | None = None
+
+
+def _native_tigl_ready() -> bool:
+    """Return True when TiGL's Python bindings import in this interpreter.
+
+    That is the case after DLR's conda package (tigl3, tixi3) is installed
+    into the project's environment, the Windows route without Docker. Probed
+    once, in a subprocess, so a broken install (a missing library) cannot
+    take the server down; the answer is cached for the process.
+    """
+    global _NATIVE_TIGL
+    if _NATIVE_TIGL is None:
+        try:
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    "-c",
+                    "import tigl3.tigl3wrapper, tixi3.tixi3wrapper",
+                ],
+                capture_output=True,
+                timeout=120,
+            )
+            _NATIVE_TIGL = proc.returncode == 0
+        except Exception as exc:
+            LOGGER.debug("native TiGL probe failed: %s", exc)
+            _NATIVE_TIGL = False
+        LOGGER.info(
+            "native TiGL bindings %s", "available" if _NATIVE_TIGL else "not available"
+        )
+    return _NATIVE_TIGL
+
+
+def _run_tigl_script_natively(
+    cpacs_xml: str,
+    script: str,
+    out_names: tuple[str, ...],
+    timeout: int = 120,
+    label: str = "TiGL script",
+) -> dict[str, bytes] | None:
+    """Run a TiGL script with this interpreter's own tigl3/tixi3 bindings.
+
+    The same scripts as the Docker runner: ``/work/`` in them is replaced by
+    a temporary folder, spelled with forward slashes, which Python, TiXI and
+    OpenCASCADE accept on Windows as well. Returns the bytes of every output
+    file that exists, or None when the bindings are absent or the script
+    produced nothing. Nothing is synthesised on failure.
+    """
+    if not _native_tigl_ready():
+        return None
+    with tempfile.TemporaryDirectory(prefix="tigl_native_") as tmpdir:
+        work = Path(tmpdir)
+        (work / "input.xml").write_text(cpacs_xml, encoding="utf-8")
+        (work / "script.py").write_text(
+            script.replace("/work/", work.as_posix() + "/"), encoding="utf-8"
+        )
+        try:
+            result = subprocess.run(
+                [sys.executable, str(work / "script.py")],
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                cwd=tmpdir,
+            )
+        except subprocess.TimeoutExpired:
+            LOGGER.warning("native TiGL %s timed out after %ss", label, timeout)
+            return None
+        except Exception as exc:
+            LOGGER.warning("native TiGL %s error: %s", label, exc)
+            return None
+        outputs = {
+            name: (work / name).read_bytes()
+            for name in out_names
+            if (work / name).exists() and (work / name).stat().st_size > 0
+        }
+        if not outputs:
+            LOGGER.warning(
+                "native TiGL %s produced no output (exit %s): %s",
+                label,
+                result.returncode,
+                result.stderr[-500:],
+            )
+            return None
+        return outputs
+
+
+def _run_tigl_script(
+    cpacs_xml: str,
+    script: str,
+    out_names: tuple[str, ...],
+    docker_image: str = "tigl-mcp:dev",
+    timeout: int = 120,
+    label: str = "TiGL script",
+) -> tuple[dict[str, bytes], str] | None:
+    """Run a TiGL script on whichever real kernel is reachable.
+
+    The native bindings first, then the Docker image. Returns (outputs,
+    backend) with backend ``"native"`` or ``"docker"``, or None when neither
+    produced the files. Callers label their results with the backend.
+    """
+    outputs = _run_tigl_script_natively(
+        cpacs_xml, script, out_names, timeout=timeout, label=label
+    )
+    if outputs:
+        return outputs, "native"
+    outputs = _run_tigl_script_in_docker(
+        cpacs_xml, script, out_names, docker_image, timeout=timeout, label=label
+    )
+    if outputs:
+        return outputs, "docker"
+    return None
+
+
+def _run_tigl_export(
     cpacs_xml: str,
     tigl_call: str,
     out_name: str,
     magic: bytes,
     label: str,
     docker_image: str = "tigl-mcp:dev",
-) -> bytes | None:
-    """Run one TiGL export call inside the container and return the file bytes.
+) -> tuple[bytes, str] | None:
+    """Run one TiGL export call on the reachable kernel; (file bytes, backend).
 
     ``tigl_call`` is a Python expression invoked on an opened ``tigl`` handle,
     e.g. ``exportFusedSTEP('/work/output.step')``. Returns None on any failure,
@@ -195,16 +310,19 @@ def _run_tigl_export_in_docker(
         "tigl.open(tixi, '')\n"
         f"tigl.{tigl_call}\n"
     )
-    outputs = _run_tigl_script_in_docker(
+    ran = _run_tigl_script(
         cpacs_xml, script, (out_name,), docker_image, timeout=120, label=label
     )
-    if not outputs:
+    if not ran:
         return None
+    outputs, backend = ran
     out_bytes = outputs[out_name]
     if out_bytes.lstrip().startswith(magic):
-        LOGGER.info("%s export via Docker succeeded (%d bytes)", label, len(out_bytes))
-        return out_bytes
-    LOGGER.warning("Docker produced unexpected %s output", label)
+        LOGGER.info(
+            "%s export via %s TiGL succeeded (%d bytes)", label, backend, len(out_bytes)
+        )
+        return out_bytes, backend
+    LOGGER.warning("%s TiGL produced unexpected %s output", backend, label)
     return None
 
 
@@ -391,16 +509,16 @@ json.dump(out, open("/work/geometry.json", "w"), indent=1)
 """
 
 
-def _try_export_closed_solid_step_via_docker(
+def _try_export_closed_solid_step(
     cpacs_xml: str, docker_image: str = "tigl-mcp:dev", timeout: int = 900
-) -> tuple[bytes, dict[str, Any]] | None:
-    """Closed-solid, metre-unit, both-halves STEP from real TiGL in Docker.
+) -> tuple[bytes, dict[str, Any], str] | None:
+    """Closed-solid, metre-unit, both-halves STEP from real TiGL, native or in Docker.
 
-    Returns (step_bytes, report) or None. The report lists the components that
-    went into the fused body and the surface area of that body, which is the
-    whole-aircraft wetted area of the geometry as exported.
+    Returns (step_bytes, report, backend) or None. The report lists the
+    components that went into the fused body and the surface area of that
+    body, which is the whole-aircraft wetted area of the geometry as exported.
     """
-    outputs = _run_tigl_script_in_docker(
+    ran = _run_tigl_script(
         cpacs_xml,
         _CLOSED_SOLID_STEP_SCRIPT,
         ("output.step", "output.json"),
@@ -408,6 +526,7 @@ def _try_export_closed_solid_step_via_docker(
         timeout=timeout,
         label="closed-solid STEP",
     )
+    outputs, backend = ran if ran else (None, "")
     if not outputs or "output.step" not in outputs:
         if outputs and "output.json" in outputs:
             LOGGER.warning(
@@ -424,14 +543,14 @@ def _try_export_closed_solid_step_via_docker(
             report = json.loads(outputs["output.json"].decode("utf-8"))
         except ValueError:
             report = {}
-    return step_bytes, report
+    return step_bytes, report, backend
 
 
-def _query_geometry_via_docker(
+def _query_geometry(
     cpacs_xml: str, docker_image: str = "tigl-mcp:dev", timeout: int = 300
-) -> dict[str, Any] | None:
-    """Per-component surface/wetted areas from real TiGL in Docker, or None."""
-    outputs = _run_tigl_script_in_docker(
+) -> tuple[dict[str, Any], str] | None:
+    """Per-component areas, spans and boxes from real TiGL; (data, backend) or None."""
+    ran = _run_tigl_script(
         cpacs_xml,
         _GEOMETRY_QUERY_SCRIPT,
         ("geometry.json",),
@@ -439,35 +558,39 @@ def _query_geometry_via_docker(
         timeout=timeout,
         label="geometry query",
     )
-    if not outputs:
+    if not ran:
         return None
+    outputs, backend = ran
     try:
         data: dict[str, Any] = json.loads(outputs["geometry.json"].decode("utf-8"))
     except (KeyError, ValueError):
         return None
-    return data
+    return data, backend
 
 
-def _try_export_cad_via_docker(
+def _try_export_cad(
     cpacs_xml: str,
     cad_format: str = "step",
     docker_image: str = "tigl-mcp:dev",
-) -> bytes | None:
-    """Export whole-configuration CAD by driving real TiGL inside Docker."""
+) -> tuple[bytes, str] | None:
+    """Export whole-configuration CAD with real TiGL, native or in Docker.
+
+    Returns (bytes, backend) or None.
+    """
     fmt = _DOCKER_CAD_FORMATS.get(cad_format)
     if fmt is None:
         LOGGER.debug("Unsupported Docker CAD format %s", cad_format)
         return None
     if cad_format == "step":
-        closed = _try_export_closed_solid_step_via_docker(cpacs_xml, docker_image)
+        closed = _try_export_closed_solid_step(cpacs_xml, docker_image)
         if closed is not None:
-            return closed[0]
+            return closed[0], closed[2]
         LOGGER.warning(
             "closed-solid STEP export failed; falling back to TiGL exportFusedSTEP "
             "(shells, millimetres, one wing half: not volume-meshable)"
         )
     method, out_name, magic = fmt
-    return _run_tigl_export_in_docker(
+    return _run_tigl_export(
         cpacs_xml,
         f"{method}('/work/{out_name}')",
         out_name,
@@ -481,8 +604,9 @@ def _try_export_step_via_docker(
     cpacs_xml: str,
     docker_image: str = "tigl-mcp:dev",
 ) -> bytes | None:
-    """Back-compatible STEP-only wrapper around :func:`_try_export_cad_via_docker`."""
-    return _try_export_cad_via_docker(cpacs_xml, "step", docker_image)
+    """Back-compatible STEP-only wrapper around :func:`_try_export_cad` (bytes only)."""
+    ran = _try_export_cad(cpacs_xml, "step", docker_image)
+    return ran[0] if ran else None
 
 
 #: TiGL's per-component mesh exporters, keyed by (component type, format).
@@ -504,7 +628,7 @@ def _try_export_mesh_via_docker(
     deflection: float = 0.01,
     docker_image: str = "tigl-mcp:dev",
 ) -> bytes | None:
-    """Export a real surface mesh for one component via TiGL inside Docker."""
+    """Export a real surface mesh for one component with TiGL, native or in Docker."""
     key = (component_type.lower(), mesh_format.lower())
     entry = _DOCKER_MESH_METHODS.get(key)
     if entry is None:
@@ -518,7 +642,7 @@ def _try_export_mesh_via_docker(
         LOGGER.warning("Refusing unsafe component UID %r", component_uid)
         return None
 
-    return _run_tigl_export_in_docker(
+    ran = _run_tigl_export(
         cpacs_xml,
         f"{method}('{component_uid}', '/work/{out_name}', {float(deflection)})",
         out_name,
@@ -526,6 +650,7 @@ def _try_export_mesh_via_docker(
         f"{component_type} {mesh_format.upper()}",
         docker_image,
     )
+    return ran[0] if ran else None
 
 
 #: Report of the most recent closed-solid export, kept so ``run_adapter`` can
@@ -542,8 +667,9 @@ def export_step(
 
     Tries in order:
     1. Use an existing STEP file if provided
-    2. Use native TiGL libraries (tigl3/tixi3)
-    3. Use Docker TiGL image
+    2. Use an in-process TiGL handle, if the parser built one that exports
+    3. Run the closed-solid script on real TiGL: the native bindings when
+       they are installed, else the Docker image (the label says which)
 
     Returns (step_bytes, source_description).
     """
@@ -568,13 +694,13 @@ def export_step(
     except Exception as exc:
         LOGGER.debug("Native TiGL STEP export not available: %s", exc)
 
-    closed = _try_export_closed_solid_step_via_docker(cpacs_xml, docker_image)
+    closed = _try_export_closed_solid_step(cpacs_xml, docker_image)
     if closed is not None:
         _LAST_CLOSED_SOLID_REPORT.clear()
         _LAST_CLOSED_SOLID_REPORT.update(closed[1])
-        return closed[0], "docker_tigl_closed_solids"
+        return closed[0], f"{closed[2]}_tigl_closed_solids"
 
-    docker_step = _run_tigl_export_in_docker(
+    fused = _run_tigl_export(
         cpacs_xml,
         "exportFusedSTEP('/work/output.step')",
         "output.step",
@@ -582,10 +708,10 @@ def export_step(
         "STEP",
         docker_image,
     )
-    if docker_step:
+    if fused:
         # Shells in millimetres without the mirrored wing half. Kept so a CAD
         # viewer still gets geometry, but labelled so no one meshes it.
-        return docker_step, "docker_tigl_fused_shells_mm"
+        return fused[0], f"{fused[1]}_tigl_fused_shells_mm"
 
     return None, "unavailable"
 
@@ -780,17 +906,18 @@ def _append_header_update(
     return update
 
 
-def _merge_docker_geometry(
+def _merge_tigl_geometry(
     cpacs_xml: str, results: dict[str, Any], docker_image: str = "tigl-mcp:dev"
 ) -> None:
-    """Attach real TiGL geometry (areas, spans) to ``results`` in place.
+    """Attach real TiGL geometry (areas, spans, boxes) to ``results`` in place.
 
-    When Docker is not available nothing is added; the components keep only
-    what the CPACS file states.
+    When no kernel is reachable (neither the native bindings nor Docker)
+    nothing is added; the components keep only what the CPACS file states.
     """
-    geom = _query_geometry_via_docker(cpacs_xml, docker_image)
-    if not geom:
+    ran = _query_geometry(cpacs_xml, docker_image)
+    if not ran:
         return
+    geom, backend = ran
     by_uid = {c["uid"]: c for c in results.get("components", [])}
     for w in geom.get("wings", []):
         comp = by_uid.get(w.get("uid"))
@@ -839,11 +966,17 @@ def _merge_docker_geometry(
     if geom.get("tigl_version"):
         results["tigl_version"] = geom["tigl_version"]
     results["geometry_source"] = (
-        f"tigl {geom.get('tigl_version', '?')} in {docker_image}"
+        f"tigl {geom.get('tigl_version', '?')} native"
+        if backend == "native"
+        else f"tigl {geom.get('tigl_version', '?')} in {docker_image}"
     )
     if geom.get("errors"):
         results["geometry_query_errors"] = geom["errors"]
     results["geometry_check"] = check_geometry(results)
+
+
+#: The name this function had until 2026-10-28, when the native route arrived.
+_merge_docker_geometry = _merge_tigl_geometry
 
 
 def _union_box(a: object, b: object) -> dict[str, float] | None:
@@ -1070,8 +1203,9 @@ def run_adapter(
     """Full read→process→write cycle for the TiGL domain.
 
     Also attempts STEP export and saves it for downstream SU2 use, and, when
-    the containerised TiGL is reachable, records per-component surface and
-    wetted areas and the surface area of the fused body that was exported.
+    a TiGL kernel is reachable (the native bindings or the container), records
+    per-component surface and wetted areas and the surface area of the fused
+    body that was exported.
     """
     results = read_from_cpacs(cpacs_xml)
 
@@ -1083,7 +1217,7 @@ def run_adapter(
 
     results["step_source"] = step_source
     results["step_bytes"] = step_bytes
-    if step_source == "docker_tigl_closed_solids" and _LAST_CLOSED_SOLID_REPORT:
+    if step_source.endswith("_tigl_closed_solids") and _LAST_CLOSED_SOLID_REPORT:
         rep = dict(_LAST_CLOSED_SOLID_REPORT)
         results["fused_surface_area_m2"] = rep.get("fused_surface_area_m2")
         results["fused_extent_m"] = rep.get("fused_extent_m")
@@ -1094,7 +1228,7 @@ def run_adapter(
         if rep.get("tigl_version"):
             results["tigl_version"] = rep["tigl_version"]
 
-    _merge_docker_geometry(cpacs_xml, results, docker_image)
+    _merge_tigl_geometry(cpacs_xml, results, docker_image)
     if "geometry_check" not in results:
         results["geometry_check"] = {
             "checked": False,

@@ -78,7 +78,7 @@ async def test_fastmcp_server_exposes_export_endpoints(
         cpacs_adapter, "_try_export_mesh_via_docker", lambda *a, **k: real_stl
     )
     monkeypatch.setattr(
-        cpacs_adapter, "_try_export_cad_via_docker", lambda *a, **k: real_iges
+        cpacs_adapter, "_try_export_cad", lambda *a, **k: (real_iges, "docker")
     )
     app, _ = build_fastmcp_app(SessionManager())
 

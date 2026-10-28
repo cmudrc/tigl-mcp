@@ -82,18 +82,22 @@ symmetry flags, wing/fuselage/rotor/engine counts, per-component section and
 segment counts, and the reference area and length. These are values the file
 states directly.
 
-**Computed by real TiGL inside the Docker image.** Bounding boxes, wing
-spans, planform and wetted areas, fuselage length and volume come from
-`check_geometry` and the exports, which run TiGL in the `tigl-mcp:dev`
-container. Deriving any of these means evaluating profile geometry through
-the CPACS positioning and transformation chain, which is what TiGL is for.
-Without Docker these tools raise a structured error naming the missing
-dependency; nothing returns an estimate.
+**Computed by real TiGL, natively or inside the Docker image.** Bounding
+boxes, wing spans, planform and wetted areas, fuselage length and volume
+come from `check_geometry` and the exports. These run TiGL scripts through
+the native `tigl3`/`tixi3` bindings when they are installed in the server's
+Python (DLR's conda package; the route for a Windows laptop without Docker,
+added 2026-10-28) and otherwise in the `tigl-mcp:dev` container; the result
+says which (`geometry_source`, `stepExportSource`). Deriving any of these
+means evaluating profile geometry through the CPACS positioning and
+transformation chain, which is what TiGL is for. Without either kernel these
+tools raise a structured error naming the missing dependency; nothing
+returns an estimate.
 
 The former `get_wing_summary`, `get_fuselage_summary`,
 `sample_component_surface`, `intersect_with_plane` and
 `intersect_components` tools were removed on 2026-10-22. They needed the
-native TiGL bindings, which no supported install provides, so they could
+native TiGL bindings, which no install provided at the time, so they could
 only refuse; every participant of a user-study pilot saw that refusal as an
 error before the assistant found the values through `check_geometry`.
 

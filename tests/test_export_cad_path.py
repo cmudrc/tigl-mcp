@@ -19,7 +19,7 @@ REAL_STEP = b"ISO-10303-21;\nHEADER;\nENDSEC;\nEND-ISO-10303-21;\n"
 
 def _tools(sample_cpacs_xml, monkeypatch):
     monkeypatch.setattr(
-        cpacs_adapter, "_try_export_cad_via_docker", lambda *a, **k: REAL_STEP
+        cpacs_adapter, "_try_export_cad", lambda *a, **k: (REAL_STEP, "docker")
     )
     manager = SessionManager()
     tools = {t.name: t for t in build_tools(manager)}

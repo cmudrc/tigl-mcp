@@ -6,7 +6,8 @@ volume-mesh. The March D150 STEP that every SU2 run used came from the
 pythonocc closed-solid procedure instead. These tests pin the adapter's order
 of preference and the labelling, and that per-component areas are written to
 CPACS only when real TiGL supplied them. ``_run_tigl_script_in_docker`` is the
-only thing replaced; it is the container boundary.
+only thing replaced; it is the container boundary. The native-bindings route
+(2026-10-28) is forced off by conftest, so these labels read "docker".
 """
 
 from __future__ import annotations
@@ -119,7 +120,7 @@ def test_cad_tool_route_prefers_closed_solids(
         {"output.step": {"output.step": STEP, "output.json": b"{}"}}
     )
     monkeypatch.setattr(cpacs_adapter, "_run_tigl_script_in_docker", run)
-    assert cpacs_adapter._try_export_cad_via_docker(sample_cpacs_xml, "step") == STEP
+    assert cpacs_adapter._try_export_cad(sample_cpacs_xml, "step") == (STEP, "docker")
     assert calls[0] == ("output.step", "output.json")
 
 

@@ -31,7 +31,7 @@ def check_geometry_tool(session_manager: SessionManager) -> ToolDefinition:
             require_session(session_manager, params.session_id)
             cpacs_xml = session_manager.get_cpacs_xml(params.session_id)
             results = cpacs_adapter.read_from_cpacs(cpacs_xml)
-            cpacs_adapter._merge_docker_geometry(cpacs_xml, results)
+            cpacs_adapter._merge_tigl_geometry(cpacs_xml, results)
             check = results.get("geometry_check")
             if not isinstance(check, dict) or not check.get("checked"):
                 raise_mcp_error(

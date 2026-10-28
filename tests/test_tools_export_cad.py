@@ -39,7 +39,7 @@ def test_export_configuration_cad_includes_cpacs_contents(
 
     real_step = b"ISO-10303-21;\nHEADER;\nENDSEC;\nEND-ISO-10303-21;\n"
     monkeypatch.setattr(
-        cpacs_adapter, "_try_export_cad_via_docker", lambda *a, **k: real_step
+        cpacs_adapter, "_try_export_cad", lambda *a, **k: (real_step, "docker")
     )
 
     result = export_tool.handler(
@@ -63,7 +63,7 @@ def test_export_configuration_cad_fails_without_a_kernel(
 ) -> None:
     """With no kernel reachable, CAD export raises instead of faking a file."""
     monkeypatch.setattr(
-        cpacs_adapter, "_try_export_cad_via_docker", lambda *a, **k: None
+        cpacs_adapter, "_try_export_cad", lambda *a, **k: None
     )
     manager = SessionManager()
     tools = build_tools(manager)

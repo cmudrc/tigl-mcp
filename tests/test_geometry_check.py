@@ -273,7 +273,7 @@ def test_merge_writes_boxes_and_the_check_into_cpacs(sample_cpacs_xml, monkeypat
             c["uid"] = "W1"
         elif c["type"].lower() == "fuselage":
             c["uid"] = "F1"
-    cpacs_adapter._merge_docker_geometry(sample_cpacs_xml, results)
+    cpacs_adapter._merge_tigl_geometry(sample_cpacs_xml, results)
     check = results["geometry_check"]
     assert check["checked"] is True
     assert [f["type"] for f in check["findings"]] == ["wing_one_side_only"]

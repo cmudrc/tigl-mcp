@@ -700,15 +700,16 @@ def export_configuration_cad_tool(session_manager: SessionManager) -> ToolDefini
                 )
                 source = "tigl"
             else:
-                # No native bindings. Fall through to the same containerised
-                # TiGL the adapter uses, so this tool and the deterministic
-                # pipeline produce identical geometry from identical inputs.
+                # The parser's handle cannot export. Fall through to the TiGL
+                # scripts the adapter uses (native bindings, else the container),
+                # so this tool and the deterministic pipeline produce identical
+                # geometry from identical inputs.
                 # Previously this branch returned f"cad:{format}:{cpacs_xml}",
                 # which was the raw CPACS text labelled as CAD.
-                from tigl_mcp.cpacs_adapter import _try_export_cad_via_docker
+                from tigl_mcp.cpacs_adapter import _try_export_cad
 
-                docker_bytes = _try_export_cad_via_docker(cpacs_xml, params.format)
-                if docker_bytes is None:
+                exported = _try_export_cad(cpacs_xml, params.format)
+                if exported is None:
                     raise_mcp_error(
                         "CadExportUnavailable",
                         f"Cannot export {params.format.upper()} CAD: no TiGL "
@@ -718,8 +719,8 @@ def export_configuration_cad_tool(session_manager: SessionManager) -> ToolDefini
                         "Install TiGL (https://github.com/DLR-SC/tigl), or start "
                         "Docker Desktop so the tigl-mcp:dev image can run.",
                     )
-                cad_bytes = docker_bytes
-                source = "docker_tigl"
+                cad_bytes, backend = exported
+                source = f"{backend}_tigl"
 
             # Write the file and return its path. Found 2026-10-08: a
             # model-driven client (Kiro) copied 528 of 535,928 base64

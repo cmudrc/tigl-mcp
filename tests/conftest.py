@@ -2,9 +2,23 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
+
+
+@pytest.fixture(autouse=True)
+def _no_native_tigl_unless_asked(monkeypatch):
+    """The suite exercises the adapter with the Docker runner replaced. On a
+    machine that has the native TiGL bindings the adapter would use them
+    first and really run TiGL, so the native probe is forced off here.
+    Set TIGL_MCP_TEST_NATIVE=1 to let the tests see the real bindings."""
+    if os.environ.get("TIGL_MCP_TEST_NATIVE") != "1":
+        from tigl_mcp import cpacs_adapter
+
+        monkeypatch.setattr(cpacs_adapter, "_NATIVE_TIGL", False)
+
 
 # Note on the span/area attributes below: real CPACS does not store span or
 # area as attributes on <wing>; they live in the section and positioning
