@@ -142,10 +142,13 @@ def _export_su2_via_tigl(
         )
 
     try:
-        with tempfile.NamedTemporaryFile(suffix=".stl") as stl_file:
-            stl_file.write(stl_bytes)
-            stl_file.flush()
-            mesh = meshio_module.read(stl_file.name, file_format="stl")
+        # Windows does not allow meshio to reopen a NamedTemporaryFile while
+        # Python still holds it open. Use a private temporary directory so
+        # conversion has normal, cross-platform file semantics.
+        with tempfile.TemporaryDirectory() as temp_dir:
+            stl_path = Path(temp_dir) / "mesh.stl"
+            stl_path.write_bytes(stl_bytes)
+            mesh = meshio_module.read(stl_path, file_format="stl")
 
         class _SU2Cell:
             def __init__(self, cell_type: str, data: Sized) -> None:
@@ -164,11 +167,10 @@ def _export_su2_via_tigl(
             points=mesh.points, cells=converted_cells, cell_data=mesh.cell_data
         )
 
-        with tempfile.NamedTemporaryFile(suffix=".su2") as su2_file:
-            meshio_module.write(su2_file.name, mesh_to_write, file_format="su2")
-            su2_file.flush()
-            su2_file.seek(0)
-            su2_bytes = su2_file.read()
+        with tempfile.TemporaryDirectory() as temp_dir:
+            su2_path = Path(temp_dir) / "mesh.su2"
+            meshio_module.write(su2_path, mesh_to_write, file_format="su2")
+            su2_bytes = su2_path.read_bytes()
     except MCPError:
         raise
     except Exception as exc:  # pragma: no cover - defensive path

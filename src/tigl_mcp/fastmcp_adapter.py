@@ -6,8 +6,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from fastmcp import FastMCP
-from fastmcp.tools import Tool
-from fastmcp.tools.tool import ToolResult
+from fastmcp.tools import Tool, ToolResult
 
 from tigl_mcp.session_manager import SessionManager
 from tigl_mcp.tooling import ToolDefinition

@@ -62,9 +62,7 @@ def test_export_configuration_cad_fails_without_a_kernel(
     sample_cpacs_xml: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """With no kernel reachable, CAD export raises instead of faking a file."""
-    monkeypatch.setattr(
-        cpacs_adapter, "_try_export_cad", lambda *a, **k: None
-    )
+    monkeypatch.setattr(cpacs_adapter, "_try_export_cad", lambda *a, **k: None)
     manager = SessionManager()
     tools = build_tools(manager)
 
