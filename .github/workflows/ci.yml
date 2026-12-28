@@ -8,36 +8,57 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  qa:
-    name: ${{ matrix.os }} / py${{ matrix.python }}
+  quality:
+    name: Quality / ubuntu / py3.12
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: make install-dev
+
+      - name: Run quality suite
+        run: make ci
+
+  compatibility:
+    name: Compatibility / ${{ matrix.os }} / py${{ matrix.python }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
-        python: ["3.12", "3.13"]
+        include:
+          - os: ubuntu-latest
+            python: "3.13"
+          - os: windows-latest
+            python: "3.12"
+          - os: macos-latest
+            python: "3.12"
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout
+        uses: actions/checkout@v7
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python }}
           cache: pip
 
-      - name: Install package + dev deps
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install -e ".[dev]"
+      - name: Install dependencies
+        run: make install-dev
 
-      - name: Ruff lint (cross-platform)
-        run: python -m ruff check .
-
-      - name: Mypy (Linux + py3.12 only)
-        if: matrix.os == 'ubuntu-latest' && matrix.python == '3.12'
-        run: python -m mypy src
-
-      - name: Full CI -- solver-integration tests (Linux + py3.12 only)
-        if: matrix.os == 'ubuntu-latest' && matrix.python == '3.12'
-        run: make ci
+      - name: Run tests
+        run: python -m pytest -q
