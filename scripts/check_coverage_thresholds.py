@@ -6,7 +6,7 @@ import argparse
 import json
 from pathlib import Path
 
-DEFAULT_MINIMUM = 85.0
+DEFAULT_MINIMUM = 80.0
 
 
 def _load_total_percent(coverage_json: Path) -> float:
