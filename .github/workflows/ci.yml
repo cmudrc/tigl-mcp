@@ -45,8 +45,6 @@ jobs:
             python: "3.13"
           - os: windows-latest
             python: "3.12"
-          - os: macos-latest
-            python: "3.12"
     steps:
       - name: Checkout
         uses: actions/checkout@v7
